@@ -98,8 +98,14 @@ def _snapshot_csv_input(csv_file, max_bytes, encoding):
 
 
 @contextmanager
-def _local_csv_source(source):
+def _local_csv_source(source, compression="infer"):
+    if compression not in ("infer", "none", "gzip", "bz2", "xz", None):
+        raise ValueError("compression must be infer, none, gzip, bz2 or xz.")
+    if compression is None:
+        compression = "none"
     if not isinstance(source, (str, os.PathLike)) or (isinstance(source, str) and "://" in source):
+        if compression != "infer" and (isinstance(source, str) or compression != "none"):
+            raise ValueError("Explicit compression requires a local file path.")
         yield source
         return
     source = os.path.expanduser(os.fspath(source))
@@ -113,7 +119,7 @@ def _local_csv_source(source):
         finally:
             if descriptor is not None:
                 os.close(descriptor)
-        suffix = Path(source).suffix.lower()
+        suffix = Path(source).suffix.lower() if compression == "infer" else {"none": "", "gzip": ".gz", "bz2": ".bz2", "xz": ".xz"}[compression]
         if suffix == ".gz":
             raw = stack.enter_context(gzip.GzipFile(fileobj=raw))
         elif suffix == ".bz2":
@@ -164,7 +170,9 @@ def _rename_input_columns(frame, column_map):
     return frame
 
 
-def _read_csv_input(csv_file, delimiter=",", max_rows=None, encoding="utf-8", max_bytes=None, expected_sha256=None, skip_initial_space=False, column_map=None, quotechar=chr(34), decimal=".", strip_headers=False, **options):
+def _read_csv_input(csv_file, delimiter=",", max_rows=None, encoding="utf-8", max_bytes=None, expected_sha256=None, skip_initial_space=False, column_map=None, quotechar=chr(34), decimal=".", strip_headers=False, compression="infer", **options):
+    if compression not in ("infer", "none", "gzip", "bz2", "xz", None):
+        raise ValueError("compression must be infer, none, gzip, bz2 or xz.")
     if not isinstance(strip_headers, bool):
         raise ValueError("strip_headers must be a boolean.")
     if strip_headers and any(key in options for key in ("header", "names")):
@@ -195,7 +203,7 @@ def _read_csv_input(csv_file, delimiter=",", max_rows=None, encoding="utf-8", ma
         raise ValueError("max_bytes must be an integer from 1 to 67108864.")
     if expected_sha256 is not None and (not isinstance(expected_sha256, str) or len(expected_sha256) != 64 or any(c not in "0123456789abcdefABCDEF" for c in expected_sha256)):
         raise ValueError("expected_sha256 must be a 64-character hexadecimal digest.")
-    with _local_csv_source(csv_file) as csv_file:
+    with _local_csv_source(csv_file, **({"compression": compression} if compression != "infer" else {})) as csv_file:
         if expected_sha256 is not None:
             if not isinstance(expected_sha256, str) or len(expected_sha256) != 64 or any(c not in "0123456789abcdefABCDEF" for c in expected_sha256):
                 raise ValueError("expected_sha256 must be a 64-character hexadecimal digest.")
@@ -535,7 +543,7 @@ def filter_invoice_dates(frame, date_column=None, start_date=None, end_date=None
     return result
 
 
-def process_invoice_file(csv_file, output_csv=None, amount_column=None, explain=False, max_display_rows=20, json_output=False, escape_formulas=False, delimiter=",", date_column=None, start_date=None, end_date=None, review_csv=None, custom_rules=None, id_column=None, custom_rules_only=False, max_rows=None, categories=None, encoding="utf-8", max_bytes=None, expected_sha256=None, skip_initial_space=False, column_map=None, quotechar=chr(34), decimal=".", strip_headers=False):
+def process_invoice_file(csv_file, output_csv=None, amount_column=None, explain=False, max_display_rows=20, json_output=False, escape_formulas=False, delimiter=",", date_column=None, start_date=None, end_date=None, review_csv=None, custom_rules=None, id_column=None, custom_rules_only=False, max_rows=None, categories=None, encoding="utf-8", max_bytes=None, expected_sha256=None, skip_initial_space=False, column_map=None, quotechar=chr(34), decimal=".", strip_headers=False, compression="infer"):
     try:
         if not isinstance(custom_rules_only, bool):
             raise ValueError("custom_rules_only must be a boolean.")
@@ -548,7 +556,7 @@ def process_invoice_file(csv_file, output_csv=None, amount_column=None, explain=
             raise ValueError("Invoice ID column must be a distinct source identifier column.")
         dtypes = {amount_column: "string"} if amount_column else {}
         converters = {id_column: lambda value: "__id__" + value} if id_column is not None else None
-        df = _read_csv_input(csv_file, delimiter, **({"strip_headers": True} if strip_headers else {}), **({"decimal": decimal} if decimal != "." else {}), **({"quotechar": quotechar} if quotechar != chr(34) else {}), **({"column_map": column_map} if column_map is not None else {}), **({"skip_initial_space": True} if skip_initial_space else {}), **({"expected_sha256": expected_sha256} if expected_sha256 is not None else {}), **({"max_bytes": max_bytes} if max_bytes is not None else {}), **({"encoding": encoding} if encoding != "utf-8" else {}), **({"max_rows": max_rows} if max_rows is not None else {}), dtype=dtypes or None, converters=converters)
+        df = _read_csv_input(csv_file, delimiter, **({"compression": compression} if compression != "infer" else {}),  **({"strip_headers": True} if strip_headers else {}), **({"decimal": decimal} if decimal != "." else {}), **({"quotechar": quotechar} if quotechar != chr(34) else {}), **({"column_map": column_map} if column_map is not None else {}), **({"skip_initial_space": True} if skip_initial_space else {}), **({"expected_sha256": expected_sha256} if expected_sha256 is not None else {}), **({"max_bytes": max_bytes} if max_bytes is not None else {}), **({"encoding": encoding} if encoding != "utf-8" else {}), **({"max_rows": max_rows} if max_rows is not None else {}), dtype=dtypes or None, converters=converters)
         if id_column is not None and id_column in df.columns:
             # Some pandas versions recognize NA after applying converters.
             # A temporary prefix protects literal IDs; it never leaves parsing.
@@ -671,6 +679,7 @@ def main(argv=None):
     parser.add_argument("--quotechar", choices=(chr(34),chr(39)), default=chr(34), help="Input CSV quoting character; output dialect is unchanged")
     parser.add_argument("--decimal", choices=(".",","), default=".", help="Numeric decimal mark used by the input CSV")
     parser.add_argument("--strip-headers", action="store_true", help="Trim supplier column names before mapping and parsing; reject resulting collisions")
+    parser.add_argument("--input-compression", choices=("infer","none","gzip","bz2","xz"), default="infer", help="Override local CSV compression when filenames lack or misstate their suffix")
     args = parser.parse_args(argv)
     args.column_map = {}
     for specification in args.rename_column:
@@ -719,6 +728,8 @@ def main(argv=None):
         options["skip_initial_space"] = True
     if args.decimal != ".":
         options["decimal"] = args.decimal
+    if args.input_compression != "infer":
+        options["compression"] = args.input_compression
     if args.strip_headers:
         options["strip_headers"] = True
     if args.quotechar != chr(34):
