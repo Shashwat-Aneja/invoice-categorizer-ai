@@ -541,12 +541,17 @@ def _read_csv_input(csv_file, delimiter=",", max_rows=None, encoding="utf-8", ma
 
 
 def escape_csv_formulas(frame):
-    """Escape formula-like text in a copy; leave numeric cells unchanged."""
+    """Escape formula-like headers and text cells; leave the source unchanged."""
     def escape(value):
         if isinstance(value, str) and value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
             return "'" + value
         return value
-    return frame.apply(lambda column: column.map(escape))
+    columns = frame.columns.map(escape)
+    if frame.columns.is_unique and not columns.is_unique:
+        raise ValueError("Escaping CSV formulas would create duplicate column names.")
+    safe = frame.apply(lambda column: column.map(escape))
+    safe.columns = columns
+    return safe
 
 
 def _validate_record_width(lines, headers, max_rows, delimiter=",", skip_initial_space=False, quotechar=chr(34), max_record_chars=None, max_field_chars=None, escapechar=None, max_records=None, require_record_terminator=False, expected_records=None, reject_blank_records=False, single_line_records=False, reject_bare_quotes=False):
